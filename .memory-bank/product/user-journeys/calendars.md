@@ -28,7 +28,7 @@ As a Gristmill user, I want to see my meetings in Gristmill and get a prompt to 
 ### Recover Google or Microsoft calendar sync
 
 1. When access expires or is revoked, Settings shows **Reconnect required** and a visible **Reconnect** action. Sign in again to restore synchronization.
-2. Other sync failures show **Out of sync** and **Retry sync**. Gristmill also retries automatically.
+2. Other sync failures show **Out of sync** and **Retry sync**. A manual retry shows **Checking sync…** while it runs and reports an incomplete update. Gristmill also retries automatically.
 3. Home shows **Google Calendar out of sync** or **Microsoft Calendar out of sync** above any saved events. **Calendar settings** opens the recovery controls. Saved events may be outdated until a successful sync clears the warning.
 
 ### Select which calendars to read

@@ -98,7 +98,7 @@ for (const resolved of [false, true]) {
         assert.deepEqual(alignedAudioRanges(epoch).map(({ provenance, ...numeric }) => numeric), [
           { fileStartFrame: 0, frameCount: 7_200, timelineStartFrame: 2, rate: 1 },
         ]);
-      else assert.throws(() => alignedAudioRanges(epoch), { code: "audio-alignment-unavailable" });
+      else assert.deepEqual(alignedAudioRanges(epoch), [], "unproven audio has no position");
       assert.deepEqual(fs.readFileSync(rawPath), original, "prepare never mutates raw capture");
 
       if (resolved) {
@@ -110,7 +110,7 @@ for (const resolved of [false, true]) {
           })),
         };
 
-        assert.throws(() => alignedAudioRanges(uncertain), { code: "audio-alignment-unavailable" });
+        assert.deepEqual(alignedAudioRanges(uncertain), []);
       }
     } finally {
       reopened.close();

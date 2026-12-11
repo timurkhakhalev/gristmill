@@ -103,10 +103,11 @@ test("Settings connects each calendar without System Audio permission", async (t
   });
 
   const { default: IntegrationsView } = await vite.ssrLoadModule("/components/IntegrationsView.tsx");
+  const { ToastProvider } = await vite.ssrLoadModule("/components/ui/Toast.tsx");
   const container = installHookDom(t);
   root = createRoot(container as unknown as Element);
   await React.act(async () => {
-    root!.render(React.createElement(IntegrationsView));
+    root!.render(React.createElement(ToastProvider, null, React.createElement(IntegrationsView)));
     await Promise.resolve();
   });
 

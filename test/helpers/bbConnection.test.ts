@@ -294,3 +294,61 @@ test("bb connection proxy never sends the credential to a server that is not con
   assert.deepEqual(configured.seen, []);
   assert.equal(await get(`${proxy.origin}/api/v1/projects`), 200, "proxy still serves valid requests");
 });
+
+async function startHealth(t: import("node:test").TestContext, serverId: string): Promise<string> {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, serverId }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const { port } = server.address() as import("node:net").AddressInfo;
+  return `http://127.0.0.1:${port}`;
+}
+
+/** A loopback URL that refuses connections, like a bb connect tunnel that is off. */
+async function closedUrl(): Promise<string> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as import("node:net").AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return `http://127.0.0.1:${port}`;
+}
+
+function writeRoutes(directory: string, anchorUrl: string, serverId: string, urls: string[]): void {
+  fs.writeFileSync(
+    path.join(directory, "server-routes.json"),
+    JSON.stringify({
+      anchorUrl,
+      serverId,
+      routes: urls.map((url) => ({ providerId: "direct", kind: "custom", url, headers: {} })),
+    })
+  );
+}
+
+test("bb connection uses a learned route when the anchor does not answer", async (t: import("node:test").TestContext) => {
+  const directory = useBbDataDir(t);
+  const anchor = await closedUrl();
+  const direct = await startHealth(t, "srv_same");
+  writeConfig(directory, { serverUrl: anchor, serverHeaders: { "x-bb-connect-machine": CREDENTIAL } });
+  writeRoutes(directory, anchor, "srv_same", [direct]);
+
+  // A direct route without credentials needs no proxy.
+  assert.deepEqual(await resolveBbCliEnvironment(), { BB_SERVER_URL: direct });
+});
+
+test("bb connection ignores learned routes of another server or another anchor", async (t: import("node:test").TestContext) => {
+  const directory = useBbDataDir(t);
+  const anchor = await closedUrl();
+  const other = await startHealth(t, "srv_other");
+  writeConfig(directory, { serverUrl: anchor });
+
+  writeRoutes(directory, anchor, "srv_same", [other]);
+  assert.deepEqual(await resolveBbCliEnvironment(), { BB_SERVER_URL: anchor }, "different serverId");
+
+  closeBbConnection();
+  writeRoutes(directory, "https://elsewhere.example.test", "srv_other", [other]);
+  assert.deepEqual(await resolveBbCliEnvironment(), { BB_SERVER_URL: anchor }, "different anchor");
+});

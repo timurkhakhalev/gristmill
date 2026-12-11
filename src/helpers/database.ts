@@ -2551,11 +2551,15 @@ export class DatabaseManager {
       return null;
     }
 
+    // A failed speaker-naming step stays behind the Summary stage. A retry from
+    // the saved transcript names the speakers again before the Summary.
     const stage =
       run.kind === "summary"
         ? "summary"
         : run.hasTranscript
-          ? "summary"
+          ? run.speakerNamingErrorCode !== null && !run.hasSummary
+            ? "normalize"
+            : "summary"
           : run.hasRawProviderResponse
             ? "normalize"
             : "prepare";

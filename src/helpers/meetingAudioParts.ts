@@ -4,45 +4,39 @@ import type {
   MeetingRecordingDto,
   MeetingRecordingEpochDto,
 } from "../contracts/meetingRecording.js";
-import { alignedAudioRanges, isUncalibratableEpochFragment } from "./meetingAudioAlignment.js";
+import { alignedAudioRanges } from "./meetingAudioAlignment.js";
 
 const SAMPLE_RATE = 24_000;
 
 export function meetingTimelineFrameCount(
   recording: Pick<MeetingRecordingDto, "startedAt" | "endedAt" | "sourceMetadata">,
   epochs: MeetingRecordingEpochDto[],
-  /** Display callers skip epochs whose alignment is not proven yet instead of failing; processing stays strict. */
+  /** Display callers may have sources without proven audio; processing needs each nonempty source. */
   lenient = false
 ): number {
-  const ranges = lenient
-    ? epochs.flatMap((epoch) => {
-        try {
-          return alignedAudioRanges(epoch);
-        } catch (error) {
-          // SAFETY: alignment failures carry their errno-style kind on `code`.
-          if ((error as { code?: string }).code === "audio-alignment-unavailable") return [];
-          throw error;
-        }
-      })
-    : epochs.flatMap(alignedAudioRanges);
+  const ranges = epochs.map((epoch) => ({ epoch, ranges: alignedAudioRanges(epoch) }));
 
-  // A source with audio needs proven coverage. Fragments alone do not give it (ADR-0010).
+  // Unaligned audio is skipped (ADR-0012), but a source with audio needs some proven coverage.
   if (!lenient) {
     for (const source of ["mic", "system"] as const) {
-      const own = epochs.filter((epoch) => epoch.source === source && epoch.frameCount > 0);
+      const own = ranges.filter(
+        (item) => item.epoch.source === source && item.epoch.frameCount > 0
+      );
 
-      if (own.length && own.every(isUncalibratableEpochFragment))
+      if (own.length && own.every((item) => !item.ranges.length))
         throw Object.assign(new Error("audio-alignment-unavailable"), {
           code: "audio-alignment-unavailable",
         });
     }
   }
 
-  const latestEpochEnd = ranges.reduce(
-    (latest, range) =>
-      Math.max(latest, range.timelineStartFrame + Math.round(range.frameCount * range.rate)),
-    0
-  );
+  const latestEpochEnd = ranges
+    .flatMap((item) => item.ranges)
+    .reduce(
+      (latest, range) =>
+        Math.max(latest, range.timelineStartFrame + Math.round(range.frameCount * range.rate)),
+      0
+    );
 
   // SAFETY: captureEndFrame is this pipeline's integer frame count; the
   // schema is the parse for this free-form metadata field.

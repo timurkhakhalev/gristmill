@@ -202,3 +202,23 @@ test("only an explicit success keeps the auto-end card hidden", async () => {
   assert.equal(shouldRestoreAutoEndCard(undefined), true);
   assert.equal(shouldRestoreAutoEndCard(null), true);
 });
+
+test("a trackpad swipe starts only on horizontal wheel deltas and follows the fingers", async () => {
+  const { nextMeetingNotificationWheelOffset, shouldDismissMeetingNotificationSwipe } = await load();
+
+  // Vertical scrolling and a diagonal tie do not start a swipe.
+  assert.equal(nextMeetingNotificationWheelOffset(null, 2, 10), null);
+  assert.equal(nextMeetingNotificationWheelOffset(null, 5, 5), null);
+
+  // Fingers to the right give negative content deltas and move the card right.
+  let offset = nextMeetingNotificationWheelOffset(null, -30, 4);
+  assert.equal(offset, 30);
+  // Once started, vertical noise does not stop the swipe.
+  offset = nextMeetingNotificationWheelOffset(offset, -10, 20);
+  offset = nextMeetingNotificationWheelOffset(offset, -40, 0);
+  assert.equal(offset, 80);
+  assert.equal(shouldDismissMeetingNotificationSwipe(true, offset!), true);
+
+  // A swipe back toward the rest position springs the card back.
+  assert.equal(nextMeetingNotificationWheelOffset(offset, 70, 0), 10);
+});

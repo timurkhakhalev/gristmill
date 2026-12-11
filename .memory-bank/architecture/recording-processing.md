@@ -98,8 +98,10 @@ For recovery limits and legacy PCM profiles, see [audio storage](audio-storage.m
 - Raw source frames stay continuous, independently of calibration. This includes the frames discarded during mute.
 - Source-generation coordinates and nullable timeline coordinates are stored separately.
 - A late valid calibration can cover earlier frames in the same continuous generation. It does not change the source audio.
-- Unknown alignment never stops healthy capture. Preparation uses only parts with proven alignment and available required sources. Unusable parts are omitted automatically, with their originals and IDs kept. No new alignment is guessed. If no usable part remains, processing stops before any provider request.
-- An epoch fragment shorter than one calibration span (250 ms), with no segment and no anchor, can never get alignment. Preparation leaves it out and keeps the part. A source with audio only in fragments makes the part unusable ([ADR-0010](../adr/0010-uncalibratable-epoch-fragments.md)).
+- Unknown alignment never stops healthy capture. Preparation uses only audio with proven alignment. It skips source intervals without a calibration, and the timeline has silence there. A calibration that cannot prove continuity at a helper change starts a new run and never writes over placed audio. No new alignment is guessed ([ADR-0012](../adr/0012-skip-unaligned-audio.md)).
+- A part is unusable only when a source has audio and none of it has proven alignment, or when a required source is unavailable. Unusable parts are omitted automatically, with their originals and IDs kept. If no usable part remains, processing stops before any provider request.
+- An epoch fragment shorter than one calibration span (250 ms), with no segment and no anchor, can never get alignment ([ADR-0010](../adr/0010-uncalibratable-epoch-fragments.md)). Preparation skips it as other unproven audio.
+- The resampler gets one input for each contiguous run of proven file frames. The debug log records the skipped duration for each part and source.
 - Before the first packet, a forward render-clock gap drops the unsent frames and the first epoch starts again after the gap. Later gaps start a new epoch.
 - Solver limits: a maximum of eight probes, a span of 250 ms or more, rate bounds of 0.999–1.001, and freshness or continuation of five seconds or less.
 - Prepare accepts an endpoint uncertainty of 25 ms or less.
@@ -113,6 +115,12 @@ For recovery limits and legacy PCM profiles, see [audio storage](audio-storage.m
 - ElevenLabs, Gemini and OpenAI get two parallel requests: the microphone without diarization and the system audio with diarization. OpenAI uses `whisper-1` for microphone timestamps and `gpt-4o-transcribe-diarize` for the system audio.
 - Deepgram gets one stereo WAV (microphone on channel 0, system on channel 1) with multichannel mode and diarization.
 - The raw JSON of each track is saved before normalization. A retry does not send a successful track again.
+- One request covers all parts of the run. The provider clusters speakers over the full joined file. Thus it can give one label to two people from different calls. Normalization (`meetingCallSpeakers.ts`) separates the calls:
+  - A call is one Start/Stop group. Pause/Resume parts of one group are the same call.
+  - Each non-microphone label in the second and each later call gets the call number, for example `system:Speaker 1 · call 2`. A segment belongs to the call in which it starts.
+  - The microphone label does not change. It is the local user in all calls.
+  - A person who speaks in two calls gets two labels. Naming or a user correction names each label.
+  - The raw provider response does not change. The separation occurs again each time Gristmill normalizes the response.
 - It sends the input through the selected supported route.
 - It saves the raw provider response before normalization.
 - Supported file routes: ElevenLabs, Deepgram, Gemini and OpenAI. The existing Local meeting path stays.
@@ -137,6 +145,8 @@ A missing source without full intentional coverage stays an error.
 - Attendance evidence does not show which label is whose. Naming uses it without conversation evidence only in a one-to-one case: one attended remote person without a known label and one unknown system-audio label with most of the remote speech.
 - Each processing run keeps its source run, recording IDs, manual-note revision, speaker-correction revision, a snapshot of the corrected segments and a prompt and model snapshot.
 - The Summary input uses the corrected segments, the title hint and the manual notes.
+- Only speaker naming gets the audio source of each speaker (microphone or system audio) and the source of each name (`speakerEvidence` in `meetingPromptMaterial.ts`). Summary, Tasks, Recap and Follow-up get only `Speaker N = name` and an instruction not to mention speaker labels, audio channels or recording details. Reason: with these details, the model wrote about "system audio" in the Summary.
+- Speaker naming runs in the normalize stage, before the Summary. A naming failure does not stop the Summary. It is kept in `speaker_naming_error_code`. If a run with a saved transcript and no Summary has a naming error, Retry starts at the normalize stage. Thus naming runs again from the saved transcript, without a new ASR request.
 - Old runs and artifacts stay.
 
 ### Summary
@@ -145,6 +155,8 @@ A missing source without full intentional coverage stays an error.
 - A manual Summary run can use each ready transcript.
 - The per-run `summary.json` contains one Markdown `text` value and processing metadata.
 - `notes.enhanced_content` shows the text of the selected run. `notes.content` stays the manual note of the user.
+- The Results panel shows the run artifact, not `notes.enhanced_content`. An edit of the Note Summary through the Note service (the editor or the BB write bridge) also goes to the run artifact. See [Note writes](note-writes.md).
+- A Summary run uses the transcript of one result. When the user transcribes one part separately, the newest result covers only that part, and a new Summary covers only that part.
 - A change of the selection changes what the Note shows. It does not delete earlier run artifacts.
 
 ### Tasks, Recap and Follow-up

@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { AlertTriangle } from "./icons";
+import { AlertTriangle, Loader2 } from "./icons";
 import { Button } from "./ui/button";
 import type { CalendarSyncStatus } from "../contracts/calendar";
 
@@ -9,6 +9,7 @@ interface CalendarSyncWarningProps {
   onAction: () => void;
   action?: "reconnect" | "retry" | "openSettings";
   disabled?: boolean;
+  retrying?: boolean;
 }
 
 export default function CalendarSyncWarning({
@@ -17,6 +18,7 @@ export default function CalendarSyncWarning({
   onAction,
   action = "openSettings",
   disabled = false,
+  retrying = false,
 }: CalendarSyncWarningProps) {
   const { t } = useTranslation();
 
@@ -40,8 +42,15 @@ export default function CalendarSyncWarning({
           )}
         </p>
       </div>
-      <Button size="sm" variant="outline" onClick={onAction} disabled={disabled}>
-        {t(`integrations.sync.${action}`)}
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={onAction}
+        disabled={disabled || retrying}
+        aria-busy={retrying}
+      >
+        {retrying && <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />}
+        {t(retrying ? "integrations.sync.checking" : `integrations.sync.${action}`)}
       </Button>
     </div>
   );

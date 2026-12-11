@@ -1,6 +1,6 @@
 # ADR-0010: Leave out epoch fragments that can never get clock alignment
 
-Status: Accepted
+Status: Accepted. The rule for a part with unproven audio is superseded by ADR-0012
 Date: 2026-10-14
 Decided by: Timur Khakhalev; pull request "Leave out uncalibratable epoch fragments"
 

@@ -2083,6 +2083,7 @@
       "failed": "Calendar could not update. Saved events may be outdated. Gristmill will retry automatically.",
       "reconnect": "Reconnect",
       "retry": "Retry sync",
+      "retryFailed": "Couldn’t finish syncing {{provider}}",
       "openSettings": "Calendar settings"
     }
   },

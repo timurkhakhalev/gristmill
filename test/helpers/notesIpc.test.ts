@@ -109,7 +109,8 @@ async function createFixture(t: import("node:test").TestContext, mirrorError?: E
     mirrorWrites: number[];
     mirrorDeletes: number[];
     speakerRefreshes: [number, number][];
-  } = { mirrorWrites: [], mirrorDeletes: [], speakerRefreshes: [] };
+    summaryEdits: [number, string, string][];
+  } = { mirrorWrites: [], mirrorDeletes: [], speakerRefreshes: [], summaryEdits: [] };
 
   const deps: NotesHandlerDeps = {
     noteWrites: new NoteWriteService({
@@ -124,6 +125,9 @@ async function createFixture(t: import("node:test").TestContext, mirrorError?: E
         note: import("../../src/contracts/notes.ts").NoteItem
       ) => {
         effects.speakerRefreshes.push([id, note.id]);
+      },
+      applyMeetingSummaryEdit: (id: number, previous: string, next: string) => {
+        effects.summaryEdits.push([id, previous, next]);
       },
     }),
     getNote: (id) => db.getNote(id),
@@ -562,4 +566,27 @@ test("BB mirror failure keeps durable save; invalid and failed writes publish no
   );
   assert.deepEqual(ctx.effects.mirrorWrites, [saved.body.data.id]);
   assert.deepEqual(ctx.effects.speakerRefreshes, []);
+});
+
+test("a bb Summary edit goes to the meeting run whose Summary it replaces", async (t: import("node:test").TestContext) => {
+  const ctx = await createFixture(t);
+
+  if (!ctx) return;
+  const note = ctx.db.saveNote("Meeting", "").note;
+  ctx.db.updateNote(note.id, { enhanced_content: "## TLDR\nGenerated." });
+
+  assert.equal(
+    (await ctx.callBb("PATCH", `/v1/notes/${note.id}`, { title: "Renamed" })).status,
+    200
+  );
+  assert.equal(
+    (await ctx.callBb("PATCH", `/v1/notes/${note.id}`, { enhanced_content: "## TLDR\nEdited." }))
+      .status,
+    200
+  );
+  await ctx.flush();
+
+  assert.deepEqual(ctx.effects.summaryEdits, [
+    [note.id, "## TLDR\nGenerated.", "## TLDR\nEdited."],
+  ]);
 });

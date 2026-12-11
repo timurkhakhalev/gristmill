@@ -46,14 +46,16 @@ test("alignment chooses the furthest overlap, preserves input-order ties, and re
     { fileStartFrame: 0, frameCount: 4800, timelineStartFrame: 10, rate: 1 },
     { fileStartFrame: 4800, frameCount: 2400, timelineStartFrame: 4800, rate: 1 },
   ]);
-  assert.throws(() => alignedAudioRanges(epoch([a, segment(2401, 4800)], 4800)), { code: "audio-alignment-unavailable" });
-  assert.throws(() => alignedAudioRanges(epoch([a, { ...segment(2400, 4800), helperGeneration: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }], 4800)), { code: "audio-alignment-unavailable" });
-  assert.throws(() => alignedAudioRanges(epoch([{ ...a, uncertaintyEndFrames: 601 }], 2400)), { code: "audio-alignment-unavailable" });
+  // A gap is skipped; the next calibration keeps its own position.
+  assert.deepEqual(alignedAudioRanges(epoch([a, segment(2401, 4800)], 4800)).map(({ fileStartFrame, frameCount }) => [fileStartFrame, frameCount]), [[0, 2400], [2401, 2399]]);
+  // A helper change without an overlap starts a new run.
+  assert.deepEqual(alignedAudioRanges(epoch([a, { ...segment(2400, 4800), helperGeneration: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }], 4800)).map(({ fileStartFrame, frameCount }) => [fileStartFrame, frameCount]), [[0, 2400], [2400, 2400]]);
+  assert.deepEqual(alignedAudioRanges(epoch([{ ...a, uncertaintyEndFrames: 601 }], 2400)), []);
 });
 
-test("an uncalibratable startup fragment has no ranges, but a longer or segmented unaligned epoch still fails", () => {
+test("an epoch without any proven alignment has no ranges", () => {
   assert.deepEqual(alignedAudioRanges(epoch([], 128)), []);
   assert.deepEqual(alignedAudioRanges(epoch([], 5999)), []);
-  assert.throws(() => alignedAudioRanges(epoch([], 6000)), { code: "audio-alignment-unavailable" });
-  assert.throws(() => alignedAudioRanges({ ...epoch([], 128), sourceGeneration: null }), { code: "audio-alignment-unavailable" });
+  assert.deepEqual(alignedAudioRanges(epoch([], 6000)), []);
+  assert.deepEqual(alignedAudioRanges({ ...epoch([], 128), sourceGeneration: null }), []);
 });

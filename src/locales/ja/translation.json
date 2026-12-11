@@ -2042,6 +2042,7 @@
       "failed": "カレンダーを更新できませんでした。保存済みの予定は古い可能性があります。Gristmill は自動で再試行します。",
       "reconnect": "再接続",
       "retry": "同期を再試行",
+      "retryFailed": "{{provider}}の同期を完了できませんでした",
       "openSettings": "カレンダー設定"
     }
   },

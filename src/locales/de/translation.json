@@ -2083,6 +2083,7 @@
       "failed": "Der Kalender konnte nicht aktualisiert werden. Gespeicherte Termine können veraltet sein. Gristmill versucht es automatisch erneut.",
       "reconnect": "Erneut verbinden",
       "retry": "Erneut synchronisieren",
+      "retryFailed": "Synchronisierung von {{provider}} konnte nicht abgeschlossen werden",
       "openSettings": "Kalendereinstellungen"
     }
   },

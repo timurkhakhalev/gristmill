@@ -112,6 +112,8 @@ flowchart TD
 ### Retry and speaker rules
 
 - A Summary error does not need a new ASR.
+- A naming error does not need a new ASR. Retry runs naming again from the saved transcript when the run has no Summary.
+- The provider can give one label to people from different calls of one run. Normalization separates the labels by Start/Stop group. See [recording and processing](recording-processing.md#provider-routes).
 - Do not promise a separate retry of integrated diarization if the API cannot do it.
 - Speaker names are suggested from transcript evidence. Calendar people are only candidates. A user correction wins by revision.
 - Naming keeps separate turns and their start and end times.

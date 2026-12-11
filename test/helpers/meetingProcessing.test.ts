@@ -226,7 +226,7 @@ function parseSummaryInput(value: string) {
   const manualNotes = value.split("Manual notes:\n")[1].split("\n\nTranscript source run:")[0];
 
   const names = new Map(
-    [...value.matchAll(/^(Speaker \d+) = (.*?) \(/gm)].map((match) => [
+    [...value.matchAll(/^(Speaker \d+) = (.*?)(?: \(.*)?$/gm)].map((match) => [
       match[1],
       match[2] === "Unknown name" ? null : match[2],
     ])
@@ -5609,3 +5609,136 @@ for (const barrier of ["quit", "audio", "note"] as const) {
     assert.ok(fs.existsSync(storage.getEpochFilePath(recording.id, "system", 0)));
   });
 }
+
+for (const namingFailed of [true, false]) {
+  test(`a Summary retry ${namingFailed ? "names speakers again after a failed naming step" : "skips speaker naming when it did not fail"}`, async (t: import("node:test").TestContext) => {
+    const db = createDb(t);
+
+    if (!db) return;
+    const storage = new MeetingRecordingStorage({ userDataPath: getUserDataDir() });
+    const { run } = createFinishedRecording(db, storage, { ...validConfig, generateSummary: true });
+    saveTranscriptArtifact(db, storage, run.id, "A transcript with an unknown speaker.");
+    db.setMeetingProcessingRunState(run.id, {
+      stage: "summary",
+      status: "failed",
+      errorCode: "server_moved",
+      retryAt: null,
+    });
+    db.db
+      .prepare("UPDATE meeting_processing_runs SET speaker_naming_error_code = ? WHERE id = ?")
+      .run(namingFailed ? "server_moved" : null, run.id);
+    let namingCalls = 0;
+    let summaryInput = "";
+
+    const worker = workerFor(db, storage, {
+      nameSpeakers: async () => {
+        namingCalls += 1;
+
+        return { speakers: [{ speakerId: "speaker_0", name: "Maya Solano" }] };
+      },
+      summarize: async (input) => {
+        summaryInput = JSON.stringify(input);
+
+        return "## TLDR\nSummary.";
+      },
+    });
+
+    t.after(() => worker.stop());
+    worker.onRetentionReady();
+    await worker.waitForIdle();
+    assert.ok(worker.retry(run.id));
+    await worker.waitForIdle();
+
+    const retried = db.getMeetingProcessingRun(run.id);
+    assert.equal(retried.status, "complete");
+    assert.equal(retried.hasSummary, true);
+    assert.equal(namingCalls, namingFailed ? 1 : 0);
+    assert.equal(retried.speakerNamingErrorCode, null);
+    assert.equal(summaryInput.includes("Maya Solano"), namingFailed);
+  });
+}
+
+test("one request over two calls keeps the same provider label as two speakers", async (t: import("node:test").TestContext) => {
+  const db = createDb(t);
+
+  if (!db) return;
+  const storage = new MeetingRecordingStorage({ userDataPath: getUserDataDir() });
+  const first = createFinishedRecording(db, storage, validConfig);
+  assert.ok(first.recording.endedAt);
+
+  // A second Start/Stop group: another call with another remote person.
+  const second = db.createMeetingRecording(
+    first.note.id,
+    { config: validConfig },
+    new Date(Date.parse(first.recording.endedAt) + 5 * 60_000).toISOString()
+  );
+
+  assert.notEqual(second.groupId, first.recording.groupId);
+  db.openMeetingIntentionalInterval(second.id, "mic", 1, 0, "manual-muted", muteAlignment(0));
+  db.closeMeetingIntentionalInterval(second.id, "mic", 1, 24_000, "manual-muted", muteAlignment(24_000));
+  db.createMeetingRecordingEpoch(second.id, "system", 0, 1, 0, 0);
+  savePcmEpoch(storage, second.id, "system", 0, Buffer.from([1, 2, 3, 4]));
+  db.updateMeetingRecordingEpochRecovery(second.id, "system", 0, storage.recoverEpoch(second.id, "system", 0));
+  db.markMeetingRecordingFinalizing(second.id);
+
+  const finalSecond = db.finalizeMeetingRecording(second.id, {
+    captureState: "ready",
+    endedAt: new Date(Date.parse(second.startedAt) + 1000).toISOString(),
+  });
+
+  const worker = workerFor(db, storage, {
+    transcribeRemote: async (_request: unknown, saveRaw) => {
+      // The provider clusters both calls of the joined file as one speaker.
+      await saveRaw({
+        text: "Hello. Goodbye.",
+        words: [
+          { type: "word", text: "Hello.", start: 0.1, end: 0.4, speaker_id: "speaker_0" },
+          { type: "word", text: "Goodbye.", start: 1.2, end: 1.5, speaker_id: "speaker_0" },
+        ],
+      });
+
+      return { success: true, text: "Hello. Goodbye." };
+    },
+  });
+
+  t.after(() => worker.stop());
+  assert.equal(worker.cancelRun(first.run.id), true);
+  assert.equal(worker.cancelRun(finalSecond.initialRun.id), true);
+
+  const run = db.createMeetingProcessingRun(first.recording.id, {
+    kind: "reprocess",
+    sourceRecordingIds: [first.recording.id, second.id],
+    config: validConfig,
+  });
+
+  worker.onRetentionReady();
+  await worker.waitForIdle();
+
+  const transcript = storage.readRunArtifact(run.id, "transcript");
+  const speakers = transcript.segments.map((segment: { speaker: string }) => segment.speaker);
+  assert.equal(speakers.length, 2);
+  assert.notEqual(speakers[0], speakers[1]);
+  assert.match(speakers[1], /call 2$/);
+});
+
+test("a Note Summary edit updates the run Summary that the Note showed", async (t: import("node:test").TestContext) => {
+  const db = createDb(t);
+
+  if (!db) return;
+  const storage = new MeetingRecordingStorage({ userDataPath: getUserDataDir() });
+  const { note, run } = createFinishedRecording(db, storage, validConfig);
+  saveTranscriptArtifact(db, storage, run.id, "Transcript.");
+  storage.writeRunArtifact(run.id, "summary", { text: "## TLDR\nGenerated." });
+  assert.equal(db.setMeetingRunArtifact(run.id, "summary").success, true);
+  const changed: string[] = [];
+  const worker = workerFor(db, storage, { onChanged: (_recordingId, runId) => changed.push(runId) });
+  t.after(() => worker.stop());
+
+  // A projection that no run owns stays Note-only.
+  worker.applyNoteSummaryEdit(note.id, "## TLDR\nOther.", "## TLDR\nEdited.");
+  assert.equal(storage.readRunArtifact(run.id, "summary").text, "## TLDR\nGenerated.");
+
+  worker.applyNoteSummaryEdit(note.id, "## TLDR\nGenerated.", "## TLDR\nEdited.");
+  assert.equal(storage.readRunArtifact(run.id, "summary").text, "## TLDR\nEdited.");
+  assert.deepEqual(changed, [run.id]);
+});

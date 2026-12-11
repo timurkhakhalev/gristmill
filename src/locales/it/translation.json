@@ -2042,6 +2042,7 @@
       "failed": "Impossibile aggiornare il calendario. Gli eventi salvati potrebbero non essere aggiornati. Gristmill riproverà automaticamente.",
       "reconnect": "Ricollega",
       "retry": "Riprova sincronizzazione",
+      "retryFailed": "Impossibile completare la sincronizzazione di {{provider}}",
       "openSettings": "Impostazioni calendario"
     }
   },

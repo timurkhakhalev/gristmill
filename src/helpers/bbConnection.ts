@@ -11,11 +11,48 @@ import { z } from "zod";
 // the machine credential in <dataDir>/config.json, and only its own threads get a
 // loopback proxy that adds the credential. Gristmill starts from Finder, so it
 // resolves the connection itself and gives the CLI an equivalent loopback proxy.
+//
+// The URL in config.json is only the anchor. The bb host daemon also learns other
+// routes to the same server (for example a direct Tailscale URL) and keeps them in
+// <dataDir>/server-routes.json. It probes /health on each route and uses the first
+// one that answers. Gristmill does the same, so it still reaches the server when the
+// anchor (for example a bb connect tunnel) is off.
 
 const bbConfigSchema = z.object({
   serverUrl: z.url({ protocol: /^https?$/ }).optional(),
   serverHeaders: z.record(z.string(), z.string()).optional(),
 });
+
+const learnedRoutesSchema = z.object({
+  anchorUrl: z.url(),
+  serverId: z.string().min(1),
+  routes: z.array(
+    z.object({
+      url: z.url({ protocol: /^https?$/ }),
+      headers: z.record(z.string(), z.string()).optional(),
+    })
+  ),
+});
+
+const healthSchema = z.object({ ok: z.literal(true), serverId: z.string().min(1).optional() });
+
+/** Same as the bb host daemon. */
+const ROUTE_PROBE_TIMEOUT_MS = 2_000;
+
+/** A selected route is used again without a probe for this time. */
+const ROUTE_REUSE_MS = 60_000;
+
+interface ServerRoute {
+  url: string;
+  headers: Record<string, string>;
+}
+
+type LearnedRoutes = z.infer<typeof learnedRoutesSchema>;
+
+interface RouteCandidates {
+  serverId: string | null;
+  routes: ServerRoute[];
+}
 
 export interface BbCliEnvironment {
   BB_SERVER_URL?: string;
@@ -283,18 +320,117 @@ export async function resolveBbCliEnvironment(): Promise<BbCliEnvironment> {
 
   if (!config.serverUrl) return environment;
 
-  const headers = config.serverHeaders ?? {};
+  const route = await selectRoute(dataDir, {
+    url: config.serverUrl,
+    headers: config.serverHeaders ?? {},
+  });
 
   return {
     ...environment,
-    BB_SERVER_URL: Object.keys(headers).length
-      ? await proxyUrl(config.serverUrl, headers)
-      : config.serverUrl,
+    BB_SERVER_URL: Object.keys(route.headers).length
+      ? await proxyUrl(route.url, route.headers)
+      : route.url,
   };
+}
+
+let selectedRoute: { key: string; route: ServerRoute; at: number } | null = null;
+
+function routeKey(url: string): string {
+  const parsed = new URL(url);
+
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`;
+}
+
+/** The routes that the bb host daemon learned, or null when the file is absent or unreadable. */
+function readLearnedRoutes(dataDir: string): LearnedRoutes | null {
+  const raw = readOptional(join(dataDir, "server-routes.json"));
+
+  if (raw === null) return null;
+
+  try {
+    return learnedRoutesSchema.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+/** The learned routes for the anchor, then the anchor, without duplicates. */
+function routeCandidates(dataDir: string, anchor: ServerRoute): RouteCandidates {
+  const anchorKey = routeKey(anchor.url);
+  const file = readLearnedRoutes(dataDir);
+  const learned = file && routeKey(file.anchorUrl) === anchorKey ? file : null;
+  const routes: ServerRoute[] = [];
+
+  for (const route of learned?.routes ?? []) {
+    const key = routeKey(route.url);
+
+    if (routes.some((known) => routeKey(known.url) === key)) continue;
+    routes.push({
+      url: route.url,
+      headers: key === anchorKey ? { ...anchor.headers, ...route.headers } : (route.headers ?? {}),
+    });
+  }
+
+  if (!routes.some((route) => routeKey(route.url) === anchorKey)) routes.push(anchor);
+
+  return { serverId: learned?.serverId ?? null, routes };
+}
+
+async function probeRoute(route: ServerRoute, serverId: string | null): Promise<boolean> {
+  try {
+    const response = await fetch(new URL("/health", route.url), {
+      headers: route.headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(ROUTE_PROBE_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+
+      return false;
+    }
+
+    const health = healthSchema.safeParse(await response.json());
+
+    return health.success && (serverId === null || health.data.serverId === serverId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The first route, in bb's order, that answers as the same server. When no route
+ * answers, the anchor, so that the CLI reports the real connection error.
+ */
+async function selectRoute(dataDir: string, anchor: ServerRoute): Promise<ServerRoute> {
+  const { serverId, routes } = routeCandidates(dataDir, anchor);
+
+  if (routes.length === 1) return routes[0];
+
+  const key = JSON.stringify([serverId, routes]);
+
+  if (selectedRoute?.key === key && Date.now() - selectedRoute.at < ROUTE_REUSE_MS)
+    return selectedRoute.route;
+
+  const probes = routes.map((route) => probeRoute(route, serverId));
+
+  for (const [index, probe] of probes.entries()) {
+    if (!(await probe)) continue;
+
+    const route = routes[index];
+    selectedRoute = { key, route, at: Date.now() };
+
+    return route;
+  }
+
+  selectedRoute = null;
+
+  return anchor;
 }
 
 /** Stops the credential proxy. bb CLI calls after this start a new one. */
 export function closeBbConnection(): void {
   if (proxy) closeProxy(proxy.pending);
   proxy = null;
+  selectedRoute = null;
 }

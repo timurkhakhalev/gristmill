@@ -160,10 +160,28 @@ test("fully proven later peer endpoint keeps trailing silence even when common e
   assert.deepEqual(data.subarray(4800 * 2), Buffer.alloc(7200 * 2));
 });
 
-for (const invalid of ["unknown", "partial", "generation", "uncertainty"] as const) {
+test("selected partial alignment exports its proven audio and leaves the unaligned tail silent", async (t) => {
+  const f = fixture(t);
+  const raw = fs.readFileSync(f.storage.getEpochFilePath(f.recording.id, "system", 0));
+
+  const epochs = f.epochs.map((epoch) =>
+    epoch.source === "system" ? { ...epoch, alignmentSegments: [alignment(1200)] } : epoch
+  );
+
+  await exportMeetingSourceTrack(f.storage, f.recording, "system", epochs, f.destination);
+  const data = wavData(f.destination);
+  assert.equal(data.length, 7200 * 2);
+  assert.deepEqual(data.subarray(0, 2400 * 2), Buffer.alloc(2400 * 2));
+  assert.notDeepEqual(data.subarray(2400 * 2, 3600 * 2), Buffer.alloc(1200 * 2));
+  // File frames 1200-2400 have no proven position (ADR-0012).
+  assert.deepEqual(data.subarray(3600 * 2), Buffer.alloc(3600 * 2));
+  assert.deepEqual(fs.readFileSync(f.storage.getEpochFilePath(f.recording.id, "system", 0)), raw);
+});
+
+for (const invalid of ["unknown", "generation", "uncertainty"] as const) {
   test(`selected ${invalid} alignment fails without replacing destination or touching raw`, async (t) => {
     const f = fixture(t);
-    const segment = alignment(invalid === "partial" ? 1200 : 2400);
+    const segment = alignment(2400);
 
     if (invalid === "generation") segment.sourceGeneration = 2;
 

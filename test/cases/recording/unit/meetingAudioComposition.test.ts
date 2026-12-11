@@ -241,3 +241,17 @@ test("processing rejects a source made only of uncalibratable fragments", () => 
   });
   assert.equal(meetingTimelineFrameCount(recording, [fragment], true), 0);
 });
+
+test("processing skips an unaligned epoch when the same source has proven audio", () => {
+  const unaligned = epoch({
+    epochIndex: 0,
+    frameCount: 24_000,
+    timelineStartFrame: null,
+    sourceGeneration: 1,
+    alignmentSegments: [],
+  });
+  const anchored = epoch({ epochIndex: 1, frameCount: 24_000, timelineStartFrame: 24_000 });
+  const recording = part({ sourceMetadata: { captureEndFrame: 0 } });
+
+  assert.equal(meetingTimelineFrameCount(recording, [unaligned, anchored]), 48_000);
+});

@@ -21,8 +21,6 @@ import {
   type MeetingResamplerManifest,
 } from "./meetingResamplerMapping.js";
 
-import { alignedAudioRanges } from "./meetingAudioAlignment.js";
-
 import { composeMeetingAudioParts, meetingTimelineFrameCount } from "./meetingAudioParts.js";
 
 export { composeMeetingAudioParts, meetingTimelineFrameCount };
@@ -125,7 +123,43 @@ export async function prepareMeetingAudio(
   );
 }
 
-/** Source export requires full alignment of the selected track, not its peer. */
+/** A run that is not the full epoch file is cut from the decoded file (ADR-0012). */
+function isPartialRun(epoch: MeetingResamplerManifest["epochs"][number]): boolean {
+  return epoch.fileStartFrame !== 0 || epoch.inputFrames !== epoch.fileFrames;
+}
+
+function copyFileRange(from: string, to: string, start: number, length: number): void {
+  const input = fs.openSync(from, "r");
+
+  try {
+    const output = fs.openSync(to, "wx", 0o600);
+
+    try {
+      const buffer = Buffer.allocUnsafe(Math.min(length, 4 * 1024 * 1024));
+      let copied = 0;
+
+      while (copied < length) {
+        const read = fs.readSync(
+          input,
+          buffer,
+          0,
+          Math.min(buffer.length, length - copied),
+          start + copied
+        );
+
+        if (!read) throw new Error("Decoded audio ended before the selected run");
+        fs.writeSync(output, buffer, 0, read);
+        copied += read;
+      }
+    } finally {
+      fs.closeSync(output);
+    }
+  } finally {
+    fs.closeSync(input);
+  }
+}
+
+/** Source export uses the proven alignment of the selected track, not its peer. */
 export async function prepareMeetingSourceExportAudio(
   storage: MeetingRecordingStorage,
   recording: MeetingRecordingDto,
@@ -134,8 +168,6 @@ export async function prepareMeetingSourceExportAudio(
   epochs: MeetingRecordingEpochDto[],
   options: { signal?: AbortSignal; deps?: MeetingAudioMixerDeps } = {}
 ): Promise<PreparedMeetingAudio> {
-  // Validate chosen coverage before the duration reader skips unknown peers.
-  for (const epoch of epochs.filter((item) => item.source === source)) alignedAudioRanges(epoch);
   // Keep common saved extent and fully proven peer ends, including trailing
   // silence. An unresolved peer supplies neither an offset nor an endpoint.
   const frameCount = meetingTimelineFrameCount(recording, epochs, true);
@@ -174,8 +206,6 @@ async function prepareMeetingAudioWithTimeline(
     (epoch) =>
       epoch.frameCount > 0 && ((layout !== "mic" && layout !== "system") || epoch.source === layout)
   );
-
-  for (const epoch of selectedEpochs) alignedAudioRanges(epoch);
 
   const intentionalEmptySources = new Set(options.intentionalEmptySources ?? []);
 
@@ -256,7 +286,9 @@ async function prepareMeetingAudioWithTimeline(
         (largest, epoch) =>
           Math.max(
             largest,
-            epoch.inputFrames * (manifest.decodedSampleRate / SAMPLE_RATE) * 4 +
+            (epoch.fileFrames + (isPartialRun(epoch) ? epoch.inputFrames : 0)) *
+              (manifest.decodedSampleRate / SAMPLE_RATE) *
+              4 +
               Buffer.byteLength(meetingResamplerMappingText(epoch.rows))
           ),
         0
@@ -477,60 +509,105 @@ async function runMixer(
           const timeline = path.join(workingDirectory, `${manifest.source}-timeline.f32`);
           timelines.set(manifest.source, timeline);
 
-          for (const [index, epoch] of manifest.epochs.entries()) {
-            if (firstError) throw firstError;
-            const decoded = epoch.inputPath;
-            const mapping = path.join(workingDirectory, `${manifest.source}-${index}.mapping`);
+          // Runs of one epoch file are adjacent; the file is decoded one time for all of them.
+          const bytesPerFrame = (manifest.decodedSampleRate / SAMPLE_RATE) * 4;
+          // Key and path of the decoded epoch file that is kept for the next run; empty when none.
+          let decodedKey = "";
+          let decodedPath = "";
 
-            const input = storage.getEpochFilePath(
-              epoch.recordingId,
-              manifest.source,
-              epoch.epochIndex
-            );
+          try {
+            for (const [index, epoch] of manifest.epochs.entries()) {
+              if (firstError) throw firstError;
 
-            try {
-              await run(
-                ffmpegPath,
-                [
-                  "-nostdin",
-                  "-hide_banner",
-                  "-loglevel",
-                  "error",
-                  "-i",
-                  input,
-                  "-ar",
-                  String(manifest.decodedSampleRate),
-                  "-ac",
-                  "1",
-                  "-c:a",
-                  "pcm_f32le",
-                  "-f",
-                  "f32le",
-                  "-y",
-                  decoded,
-                ],
-                "decode"
-              );
-              fs.writeFileSync(mapping, meetingResamplerMappingText(epoch.rows), {
-                flag: "wx",
-                mode: 0o600,
-              });
-              await run(
-                resamplerPath,
-                [
-                  decoded,
-                  mapping,
-                  timeline,
-                  String(frameCount),
-                  String(epoch.inputFrames),
-                  index ? "add" : "create",
-                ],
-                "correct"
-              );
-            } finally {
-              fs.rmSync(decoded, { force: true });
-              fs.rmSync(mapping, { force: true });
+              const mapping = path.join(workingDirectory, `${manifest.source}-${index}.mapping`);
+              const key = `${epoch.recordingId}:${epoch.epochIndex}`;
+              const partial = isPartialRun(epoch);
+
+              const decoded = partial
+                ? path.join(workingDirectory, `${manifest.source}-${index}.file.f32`)
+                : epoch.inputPath;
+
+              if (decodedKey !== key) {
+                if (decodedPath) fs.rmSync(decodedPath, { force: true });
+                decodedKey = "";
+                decodedPath = "";
+
+                const input = storage.getEpochFilePath(
+                  epoch.recordingId,
+                  manifest.source,
+                  epoch.epochIndex
+                );
+
+                await run(
+                  ffmpegPath,
+                  [
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    input,
+                    "-ar",
+                    String(manifest.decodedSampleRate),
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_f32le",
+                    "-f",
+                    "f32le",
+                    "-y",
+                    decoded,
+                  ],
+                  "decode"
+                );
+                decodedKey = key;
+                decodedPath = decoded;
+              }
+
+              try {
+                if (partial) {
+                  if (fs.statSync(decodedPath).size !== epoch.fileFrames * bytesPerFrame)
+                    throw preparationError(
+                      false,
+                      "Decoded audio does not match the saved recording. Retry preparation."
+                    );
+                  copyFileRange(
+                    decodedPath,
+                    epoch.inputPath,
+                    epoch.fileStartFrame * bytesPerFrame,
+                    epoch.inputFrames * bytesPerFrame
+                  );
+                }
+
+                fs.writeFileSync(mapping, meetingResamplerMappingText(epoch.rows), {
+                  flag: "wx",
+                  mode: 0o600,
+                });
+                await run(
+                  resamplerPath,
+                  [
+                    epoch.inputPath,
+                    mapping,
+                    timeline,
+                    String(frameCount),
+                    String(epoch.inputFrames),
+                    index ? "add" : "create",
+                  ],
+                  "correct"
+                );
+              } finally {
+                if (partial) fs.rmSync(epoch.inputPath, { force: true });
+                else {
+                  fs.rmSync(decodedPath, { force: true });
+                  decodedKey = "";
+                  decodedPath = "";
+                }
+
+                fs.rmSync(mapping, { force: true });
+              }
             }
+          } finally {
+            if (decodedPath) fs.rmSync(decodedPath, { force: true });
           }
         } catch (error) {
           stop(error instanceof Error ? error : preparationError(false));

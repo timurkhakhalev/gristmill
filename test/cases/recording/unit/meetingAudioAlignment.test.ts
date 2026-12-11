@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   alignedAudioRanges,
   isUncalibratableEpochFragment,
+  unalignedAudioFrames,
 } from "../../../../src/helpers/meetingAudioAlignment.ts";
 import type { MeetingFrameAlignmentSegment, MeetingRecordingEpochDto } from "../../../../src/contracts/meetingRecording.ts";
 
@@ -95,7 +96,7 @@ test("freshness window edges: equality passes, ±5 s boundaries diverge, one ns 
       segment({ freshnessSourceNs: "6000000001" }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(stale), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(stale), []);
 
   // freshness BELOW sampledSourceEndNs breaks the freshness link in isolation
   // (real rejects; the stale fixture above keeps its D-reference valid).
@@ -104,7 +105,7 @@ test("freshness window edges: equality passes, ±5 s boundaries diverge, one ns 
       segment({ freshnessSourceNs: "999999999" }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(belowWindow), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(belowWindow), []);
 
   // sourceStartNs below sampledSourceStartNs - 5 s breaks the start-window link.
   const earlyStart = epoch({
@@ -112,7 +113,7 @@ test("freshness window edges: equality passes, ±5 s boundaries diverge, one ns 
       segment({ sourceStartNs: "999999999", sampledSourceStartNs: "6000000000" }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(earlyStart), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(earlyStart), []);
 
   // sourceEndNs above sampledSourceEndNs + 5 s breaks the end-window link.
   const lateEnd = epoch({
@@ -120,7 +121,7 @@ test("freshness window edges: equality passes, ±5 s boundaries diverge, one ns 
       segment({ sourceEndNs: "6000000001" }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(lateEnd), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(lateEnd), []);
 });
 
 test("uncertainty boundary: 600 passes per link, 601 on either side rejects the segment", () => {
@@ -136,14 +137,14 @@ test("uncertainty boundary: 600 passes per link, 601 on either side rejects the 
       segment({ uncertaintyStartFrames: 601 }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(startPast), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(startPast), []);
 
   const endPast = epoch({
     alignmentSegments: [
       segment({ uncertaintyEndFrames: 601 }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(endPast), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(endPast), []);
 });
 
 test("mixed sourceGeneration: segments from another generation are ignored for coverage", () => {
@@ -152,7 +153,7 @@ test("mixed sourceGeneration: segments from another generation are ignored for c
       segment({ sourceGeneration: 2 }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(foreign), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(foreign), []);
 
   const both = epoch({
     alignmentSegments: [
@@ -195,7 +196,7 @@ test("equal-endpoint tie-break keeps input order; earlier endpoints sort first",
   assert.deepEqual(ordered.map((range) => range.fileStartFrame), [0, 24_000]);
 });
 
-test("helperGeneration change across the epoch excludes segments from another helper generation", () => {
+test("a helper change without an overlap starts a new run at its own calibration", () => {
   const mixed = epoch({
     frameCount: 48_000,
     alignmentSegments: [
@@ -204,11 +205,21 @@ test("helperGeneration change across the epoch excludes segments from another he
         sourceStartFrame: 24_000,
         sourceEndFrame: 48_000,
         sourceEndNs: "1002000000",
+        timelineStartFrame: 24_000,
         helperGeneration: HELPER_B,
       }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(mixed), /audio-alignment-unavailable/);
+  const mixedRanges = alignedAudioRanges(mixed);
+  assert.deepEqual(mixedRanges.map(({ fileStartFrame, frameCount, timelineStartFrame }) => ({
+    fileStartFrame,
+    frameCount,
+    timelineStartFrame,
+  })), [
+    { fileStartFrame: 0, frameCount: 24_000, timelineStartFrame: 0 },
+    { fileStartFrame: 24_000, frameCount: 24_000, timelineStartFrame: 24_000 },
+  ]);
+  assert.equal(mixedRanges[1].provenance.kind === "calibrated" && mixedRanges[1].provenance.helperGeneration, HELPER_B);
 
   const consistent = epoch({
     frameCount: 48_000,
@@ -225,15 +236,91 @@ test("helperGeneration change across the epoch excludes segments from another he
   assert.equal(alignedAudioRanges(consistent).length, 2);
 });
 
-test("mid-epoch coverage gap throws audio-alignment-unavailable", () => {
+test("a restarted helper extends coverage when the calibrations agree at the join", () => {
+  const restarted = segment({
+    sourceStartFrame: 18_000,
+    sourceEndFrame: 48_000,
+    sourceEndNs: "1002000000",
+    timelineStartFrame: 17_994,
+    helperGeneration: HELPER_B,
+  });
+  const input = epoch({
+    frameCount: 48_000,
+    alignmentSegments: [segment(), restarted],
+  });
+
+  const ranges = alignedAudioRanges(input);
+  assert.deepEqual(ranges.map(({ fileStartFrame, frameCount, timelineStartFrame }) => ({
+    fileStartFrame,
+    frameCount,
+    timelineStartFrame,
+  })), [
+    { fileStartFrame: 0, frameCount: 24_000, timelineStartFrame: 0 },
+    { fileStartFrame: 24_000, frameCount: 24_000, timelineStartFrame: 23_994 },
+  ]);
+  assert.equal(ranges[1].provenance.kind, "calibrated");
+  if (ranges[1].provenance.kind === "calibrated") {
+    assert.equal(ranges[1].provenance.helperGeneration, HELPER_B);
+  }
+
+  // Outside the joint uncertainty the new calibration starts a new run. It
+  // does not write over the 7 frames that the first calibration already placed.
+  const disagreeing = alignedAudioRanges({
+    ...input,
+    alignmentSegments: [segment(), { ...restarted, timelineStartFrame: 17_993 }],
+  });
+  assert.deepEqual(disagreeing.map(({ fileStartFrame, frameCount, timelineStartFrame }) => ({
+    fileStartFrame,
+    frameCount,
+    timelineStartFrame,
+  })), [
+    { fileStartFrame: 0, frameCount: 24_000, timelineStartFrame: 0 },
+    { fileStartFrame: 24_007, frameCount: 23_993, timelineStartFrame: 24_000 },
+  ]);
+});
+
+test("a mid-epoch coverage gap is skipped and the later calibration keeps its position", () => {
   const gapped = epoch({
     frameCount: 48_000,
     alignmentSegments: [
       segment({ sourceStartFrame: 0, sourceEndFrame: 12_000 }),
-      segment({ sourceStartFrame: 36_000, sourceEndFrame: 48_000 }),
+      segment({ sourceStartFrame: 36_000, sourceEndFrame: 48_000, timelineStartFrame: 36_000 }),
     ],
   });
-  assert.throws(() => alignedAudioRanges(gapped), /audio-alignment-unavailable/);
+  assert.deepEqual(alignedAudioRanges(gapped).map(({ fileStartFrame, frameCount, timelineStartFrame }) => ({
+    fileStartFrame,
+    frameCount,
+    timelineStartFrame,
+  })), [
+    { fileStartFrame: 0, frameCount: 12_000, timelineStartFrame: 0 },
+    { fileStartFrame: 36_000, frameCount: 12_000, timelineStartFrame: 36_000 },
+  ]);
+  assert.equal(unalignedAudioFrames(gapped), 24_000);
+
+  // A later calibration that maps onto audio already placed is cut at the overlap.
+  const overlapping = epoch({
+    frameCount: 48_000,
+    alignmentSegments: [
+      segment({ sourceStartFrame: 0, sourceEndFrame: 12_000 }),
+      segment({ sourceStartFrame: 36_000, sourceEndFrame: 48_000, timelineStartFrame: 10_000 }),
+    ],
+  });
+  assert.deepEqual(alignedAudioRanges(overlapping).map(({ fileStartFrame, frameCount, timelineStartFrame }) => ({
+    fileStartFrame,
+    frameCount,
+    timelineStartFrame,
+  })), [
+    { fileStartFrame: 0, frameCount: 12_000, timelineStartFrame: 0 },
+    { fileStartFrame: 38_000, frameCount: 10_000, timelineStartFrame: 12_000 },
+  ]);
+
+  // A trailing gap is skipped; no calibration after it is needed.
+  const trailing = epoch({
+    frameCount: 48_000,
+    alignmentSegments: [segment({ sourceStartFrame: 0, sourceEndFrame: 12_000 })],
+  });
+  assert.equal(alignedAudioRanges(trailing).length, 1);
+  assert.equal(unalignedAudioFrames(trailing), 36_000);
 });
 
 test("rate != 1 rounds the timeline offset per segment", () => {

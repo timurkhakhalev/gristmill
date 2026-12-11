@@ -57,6 +57,7 @@ import type { MeetingRecordingStorage } from "./meetingRecordingStorage.js";
 import { matchMeetingPlatformSpeakers } from "./meetingPlatformMatcher.js";
 import { composeMeetingAudioParts, meetingTimelineFrameCount } from "./meetingAudioParts.js";
 import { laterCallStarts, separateSpeakersByCall } from "./meetingCallSpeakers.js";
+import { unalignedAudioFrames } from "./meetingAudioAlignment.js";
 import {
   meetingSourceIntentionallyEmpty,
   prepareMeetingAudio,
@@ -999,6 +1000,19 @@ export class MeetingProcessingWorker {
           this.deps.database.listMeetingIntentionalIntervals(id)
         );
         meetingTimelineFrameCount(part, epochs);
+
+        for (const source of ["mic", "system"] as const) {
+          const skippedFrames = epochs
+            .filter((epoch) => epoch.source === source)
+            .reduce((total, epoch) => total + unalignedAudioFrames(epoch), 0);
+
+          if (skippedFrames)
+            debugLogger.warn(
+              "Audio without proven alignment is left out",
+              { recordingId: id, runId: run.id, source, skippedMs: Math.round(skippedFrames / 24) },
+              "meeting"
+            );
+        }
 
         return [];
       } catch (error) {

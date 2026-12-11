@@ -1,4 +1,7 @@
-import type { MeetingRecordingEpochDto } from "../contracts/meetingRecording.js";
+import type {
+  MeetingFrameAlignmentSegment,
+  MeetingRecordingEpochDto,
+} from "../contracts/meetingRecording.js";
 
 export interface AlignedAudioRange {
   fileStartFrame: number;
@@ -21,6 +24,16 @@ export interface AlignedAudioRange {
 /** The clock solver needs a probe span of 250 ms at 24 kHz. */
 const MIN_CALIBRATION_FRAMES = 6_000;
 
+function timelineFrameAt(segment: MeetingFrameAlignmentSegment, sourceFrame: number): number {
+  return (
+    segment.timelineStartFrame + Math.round((sourceFrame - segment.sourceStartFrame) * segment.rate)
+  );
+}
+
+function uncertaintyFrames(segment: MeetingFrameAlignmentSegment): number {
+  return Math.max(segment.uncertaintyStartFrames, segment.uncertaintyEndFrames) + 1;
+}
+
 /**
  * A new-capture epoch shorter than one calibration span, with no segment and no
  * anchor, can never get proven alignment (ADR-0010). It is left out of every mix.
@@ -35,7 +48,11 @@ export function isUncalibratableEpochFragment(epoch: MeetingRecordingEpochDto): 
   );
 }
 
-/** Only proven coverage may enter a derived mix; source-local zero is never a timeline offset. */
+/**
+ * Only proven coverage may enter a derived mix; source-local zero is never a timeline offset.
+ * Audio without proven alignment is skipped, not guessed (ADR-0012). The result can have
+ * gaps in file frames, and it is empty when no part of the epoch has proven alignment.
+ */
 export function alignedAudioRanges(epoch: MeetingRecordingEpochDto): AlignedAudioRange[] {
   if (!epoch.frameCount || isUncalibratableEpochFragment(epoch)) return [];
 
@@ -54,10 +71,7 @@ export function alignedAudioRanges(epoch: MeetingRecordingEpochDto): AlignedAudi
     ];
   }
 
-  if (epoch.sourceStartFrame === null || epoch.sourceGeneration === null)
-    throw Object.assign(new Error("audio-alignment-unavailable"), {
-      code: "audio-alignment-unavailable",
-    });
+  if (epoch.sourceStartFrame === null || epoch.sourceGeneration === null) return [];
 
   const segments = epoch.alignmentSegments
     .map((segment, order) => ({ segment, order }))
@@ -81,10 +95,22 @@ export function alignedAudioRanges(epoch: MeetingRecordingEpochDto): AlignedAudi
   const result: AlignedAudioRange[] = [];
   const end = epoch.sourceStartFrame + epoch.frameCount;
   let cursor = epoch.sourceStartFrame;
-  let helperGeneration: string | undefined;
+  let previous: MeetingFrameAlignmentSegment | undefined;
+  let timelineEnd = 0;
 
   while (cursor < end) {
-    let best: (typeof ordered)[number] | undefined;
+    type Candidate = (typeof ordered)[number];
+
+    let best: Candidate | undefined;
+
+    // A calibration that covers the cursor but cannot prove continuity starts a new run.
+    let fresh: Candidate | undefined;
+
+    const better = (item: Candidate, current: Candidate | undefined) =>
+      !current ||
+      item.segment.sourceEndFrame > current.segment.sourceEndFrame ||
+      (item.segment.sourceEndFrame === current.segment.sourceEndFrame &&
+        item.order < current.order);
 
     // Once the furthest endpoint is reached, no earlier candidate can extend
     // coverage. Each segment therefore needs to be visited only once.
@@ -95,29 +121,54 @@ export function alignedAudioRanges(epoch: MeetingRecordingEpochDto): AlignedAudi
       nextSegment++;
       const item = candidate.segment;
 
+      if (item.sourceEndFrame <= cursor) continue;
+
       if (
-        item.sourceEndFrame > cursor &&
-        (!helperGeneration || helperGeneration === item.helperGeneration) &&
-        (!best ||
-          item.sourceEndFrame > best.segment.sourceEndFrame ||
-          (item.sourceEndFrame === best.segment.sourceEndFrame && candidate.order < best.order))
-      )
-        best = candidate;
+        // A restarted helper can continue this source when both calibrations
+        // cover the join and agree there within their saved uncertainty.
+        !previous ||
+        previous.helperGeneration === item.helperGeneration ||
+        (item.sourceStartFrame < cursor &&
+          Math.abs(timelineFrameAt(previous, cursor) - timelineFrameAt(item, cursor)) <=
+            uncertaintyFrames(previous) + uncertaintyFrames(item))
+      ) {
+        if (better(candidate, best)) best = candidate;
+      } else if (better(candidate, fresh)) fresh = candidate;
     }
 
-    if (!best)
-      throw Object.assign(new Error("audio-alignment-unavailable"), {
-        code: "audio-alignment-unavailable",
-      });
-    const segment = best.segment;
+    if (!best && fresh) {
+      best = fresh;
+      previous = undefined;
+    }
 
-    helperGeneration = segment.helperGeneration;
+    if (!best) {
+      // No calibration covers this frame. Skip to the next calibration start;
+      // that segment places its audio by its own proven mapping.
+      if (nextSegment >= ordered.length) break;
+      cursor = ordered[nextSegment].segment.sourceStartFrame;
+      previous = undefined;
+      continue;
+    }
+
+    const segment = best.segment;
     const next = Math.min(end, segment.sourceEndFrame);
+
+    // After a skip, a new calibration must not write over audio that is already placed.
+    if (!previous) {
+      const overlap = timelineEnd - timelineFrameAt(segment, cursor);
+
+      if (overlap > 0) {
+        cursor = Math.min(next, cursor + Math.ceil(overlap / segment.rate));
+
+        if (cursor >= next) continue;
+      }
+    }
+
+    previous = segment;
     result.push({
       fileStartFrame: cursor - epoch.sourceStartFrame,
       frameCount: next - cursor,
-      timelineStartFrame:
-        segment.timelineStartFrame + Math.round((cursor - segment.sourceStartFrame) * segment.rate),
+      timelineStartFrame: timelineFrameAt(segment, cursor),
       rate: segment.rate,
       provenance: {
         kind: "calibrated",
@@ -126,12 +177,20 @@ export function alignedAudioRanges(epoch: MeetingRecordingEpochDto): AlignedAudi
         helperGeneration: segment.helperGeneration,
         sourceStartFrame: segment.sourceStartFrame,
         sourceEndFrame: segment.sourceEndFrame,
-        uncertaintyFrames:
-          Math.max(segment.uncertaintyStartFrames, segment.uncertaintyEndFrames) + 1,
+        uncertaintyFrames: uncertaintyFrames(segment),
       },
     });
     cursor = next;
+    timelineEnd = timelineFrameAt(segment, next);
   }
 
   return result;
+}
+
+/** Frames of the epoch that have no proven alignment and are left out of every mix. */
+export function unalignedAudioFrames(epoch: MeetingRecordingEpochDto): number {
+  return alignedAudioRanges(epoch).reduce(
+    (remaining, range) => remaining - range.frameCount,
+    epoch.frameCount
+  );
 }

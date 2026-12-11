@@ -189,3 +189,18 @@ test("resampler mapping: an accepted continuation followed by an epoch boundary 
     boundaryResets: 1,
   });
 });
+
+test("an unaligned interval inside an epoch splits it into separate resampler inputs", () => {
+  const epoch = calibratedEpoch([{ frames: 48000, start: 0 }, { frames: 48000, start: 48000 }, { frames: 48000, start: 96000 }]);
+  // The middle calibration is stale; its file frames have no proven position.
+  epoch.alignmentSegments[1].freshnessSourceNs = "999";
+  const manifest = prepare(epoch, 144000);
+  assert.deepEqual(manifest.epochs.map(({ fileStartFrame, fileFrames, inputFrames }) => ({ fileStartFrame, fileFrames, inputFrames })), [
+    { fileStartFrame: 0, fileFrames: 144000, inputFrames: 48000 },
+    { fileStartFrame: 96000, fileFrames: 144000, inputFrames: 48000 },
+  ]);
+  // Rows are local to their run and each run starts with a resampler reset.
+  assert.equal(meetingResamplerMappingText(manifest.epochs[1].rows), "0 48000 96000 144000 1\n");
+  assert.equal(manifest.boundaryResets, 1);
+  assert.deepEqual(manifest.decisions, []);
+});

@@ -18,7 +18,11 @@ export interface MeetingResamplerManifest {
     recordingId: string;
     epochIndex: number;
     inputPath: string;
-    /** Original 24 kHz frame units; the decoded file contains twice as many 48 kHz samples. */
+    /** First frame of this input run in the epoch file, in original 24 kHz frame units. */
+    fileStartFrame: number;
+    /** Length of the full epoch file; a run shorter than the file is cut from the decoded file. */
+    fileFrames: number;
+    /** Original 24 kHz frame units; the decoded run contains twice as many 48 kHz samples. */
     inputFrames: number;
     sourceGeneration: number | null;
     rows: MeetingResamplerRow[];
@@ -61,7 +65,7 @@ export function meetingResamplerManifest(
     boundaryResets: 0,
   };
 
-  let skippedFragment = false;
+  let skippedUnaligned = false;
 
   for (const epoch of epochs) {
     if (epoch.source !== source) throw new Error("Meeting audio preparation source mismatch");
@@ -70,13 +74,32 @@ export function meetingResamplerManifest(
     integer(epoch.frameCount);
     const ranges = alignedAudioRanges(epoch);
 
-    // An uncalibratable fragment has no proven position; it supplies no input.
+    // Audio without proven alignment has no position; it supplies no input (ADR-0012).
     if (!ranges.length) {
-      skippedFragment = true;
+      skippedUnaligned = true;
       continue;
     }
 
-    const rows: MeetingResamplerRow[] = [];
+    let rows: MeetingResamplerRow[] = [];
+    let runStart = ranges[0].fileStartFrame;
+
+    // One resampler input is one contiguous run of file frames. A skipped
+    // file interval starts a new run and a new resampler reset.
+    const pushRun = () => {
+      const inputFrames = rows.at(-1)?.inputEnd ?? 0;
+
+      if (manifest.epochs.length) manifest.boundaryResets++;
+      manifest.epochs.push({
+        recordingId: epoch.recordingId,
+        epochIndex: epoch.epochIndex,
+        inputPath: inputPath(epoch),
+        fileStartFrame: runStart,
+        fileFrames: epoch.frameCount,
+        inputFrames,
+        sourceGeneration: epoch.sourceGeneration,
+        rows,
+      });
+    };
 
     for (const [index, range] of ranges.entries()) {
       integer(range.fileStartFrame);
@@ -91,9 +114,18 @@ export function meetingResamplerManifest(
       )
         throw new Error("Meeting audio preparation has unsupported alignment");
 
+      const fileEnd = runStart + (rows.at(-1)?.inputEnd ?? 0);
+
+      if (rows.length && range.fileStartFrame > fileEnd) {
+        skippedUnaligned = true;
+        pushRun();
+        rows = [];
+        runStart = range.fileStartFrame;
+      }
+
       const row: MeetingResamplerRow = {
-        inputStart: range.fileStartFrame,
-        inputEnd: range.fileStartFrame + range.frameCount,
+        inputStart: range.fileStartFrame - runStart,
+        inputEnd: range.fileStartFrame - runStart + range.frameCount,
         timelineStart: range.timelineStartFrame,
         timelineEnd: range.timelineStartFrame + Math.round(range.frameCount * range.rate),
         reset: true,
@@ -149,22 +181,11 @@ export function meetingResamplerManifest(
       rows.push(row);
     }
 
-    if (rows.at(-1)?.inputEnd !== epoch.frameCount)
-      throw new Error("Meeting audio preparation has incomplete input coverage");
-
-    if (manifest.epochs.length) manifest.boundaryResets++;
-    manifest.epochs.push({
-      recordingId: epoch.recordingId,
-      epochIndex: epoch.epochIndex,
-      inputPath: inputPath(epoch),
-      inputFrames: epoch.frameCount,
-      sourceGeneration: epoch.sourceGeneration,
-      rows,
-    });
+    pushRun();
   }
 
   if (!manifest.epochs.length && !intentionalSilence) {
-    if (skippedFragment)
+    if (skippedUnaligned)
       throw Object.assign(new Error("audio-alignment-unavailable"), {
         code: "audio-alignment-unavailable",
       });

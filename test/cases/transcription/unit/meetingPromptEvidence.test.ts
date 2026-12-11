@@ -271,3 +271,18 @@ test("meeting naming includes only requested instructions and response fields", 
     assert.equal(result.title, generateTitle ? "План запуска курса" : undefined);
   }
 });
+
+test("meeting material for written output hides audio sources and name provenance", () => {
+  const transcriptSegments = [
+    { speakerId: "mic", speakerName: "Alex", speakerNameSource: "user" as const, text: "Hi." },
+    { speakerId: "system:Speaker 1", speakerName: "Eli", speakerNameSource: "model" as const, text: "Hello." },
+  ];
+
+  const naming = formatMeetingMaterial({ meetingTitle: "Sync", transcriptSegments });
+  assert.match(naming, /Speaker 2 = Eli \(system audio, call participant\); name source=model/);
+
+  const written = formatMeetingMaterial({ meetingTitle: "Sync", transcriptSegments, speakerEvidence: false });
+  assert.match(written, /Speaker 1 = Alex\nSpeaker 2 = Eli\n/);
+  assert.doesNotMatch(written, /system audio|microphone|name source|Model-proposed/);
+  assert.match(written, /Do not mention speaker labels, audio channels or recording details/);
+});

@@ -870,6 +870,12 @@
   },
   {
     "domains": ["recording"],
+    "kind": "unit",
+    "buildMain": false,
+    "files": ["test/cases/recording/unit/meetingCallSpeakers.test.ts"]
+  },
+  {
+    "domains": ["recording"],
     "kind": "native",
     "buildMain": false,
     "files": ["test/cases/recording/native/meetingResampler.test.ts"]

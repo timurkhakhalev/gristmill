@@ -360,6 +360,8 @@ export class IPCHandlers {
       mirrorWrite: (note) => this._asyncMirrorWrite(note),
       refreshMeetingSpeakerConfigFromNote: (noteId, note) =>
         this._meetingCoordinator?.refreshMeetingSpeakerConfigFromNote(noteId, note),
+      applyMeetingSummaryEdit: (noteId, previous, next) =>
+        this._meetingProcessing?.applyNoteSummaryEdit(noteId, previous, next),
     });
     this.meetingDetectionEngine.onNoteSaved = (noteId) => this._asyncMirrorWrite({ id: noteId });
     this._setupRetentionCleanup();

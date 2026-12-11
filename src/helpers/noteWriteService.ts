@@ -20,9 +20,12 @@ export interface NoteWriteDeps {
       id: number,
       updates: NoteUpdate
     ): { success: boolean; error?: string; note?: NoteRow | null };
+    getNote(id: number): Pick<NoteRow, "enhanced_content"> | null;
   };
   mirrorWrite(note: NoteItem): void;
   refreshMeetingSpeakerConfigFromNote(noteId: number, note: NoteItem): void;
+  /** Gives a Note Summary edit to the meeting run whose Summary it replaces. */
+  applyMeetingSummaryEdit?(noteId: number, previous: string, next: string): void;
 }
 
 // Owns durable edits from UI and BB. SQL, meeting artifacts and deletion keep
@@ -55,6 +58,11 @@ export class NoteWriteService {
   }
 
   updateNote(id: number, updates: NoteUpdate): NoteMutationResult {
+    const previousSummary =
+      updates.enhanced_content !== undefined
+        ? (this.deps.database.getNote(id)?.enhanced_content ?? null)
+        : null;
+
     const result = this.deps.database.updateNote(id, updates);
 
     // A false result keeps the manager's own error verbatim (contract tests
@@ -71,6 +79,14 @@ export class NoteWriteService {
     const note = result.note;
 
     this.publish(note, sendNoteUpdated);
+
+    const nextSummary = note.enhanced_content ?? null;
+
+    if (previousSummary !== null && nextSummary !== null && previousSummary !== nextSummary) {
+      this.afterCommit("meeting Summary", id, () =>
+        this.deps.applyMeetingSummaryEdit?.(id, previousSummary, nextSummary)
+      );
+    }
 
     // Participant edits refresh capture configuration. Speaker names belong
     // to processing-run corrections, not generic Note edits.

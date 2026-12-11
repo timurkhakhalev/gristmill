@@ -55,10 +55,8 @@ import {
 } from "../contracts/meetingRecording.js";
 import type { MeetingRecordingStorage } from "./meetingRecordingStorage.js";
 import { matchMeetingPlatformSpeakers } from "./meetingPlatformMatcher.js";
-import {
-  composeMeetingAudioParts,
-  meetingTimelineFrameCount,
-} from "./meetingAudioParts.js";
+import { composeMeetingAudioParts, meetingTimelineFrameCount } from "./meetingAudioParts.js";
+import { laterCallStarts, separateSpeakersByCall } from "./meetingCallSpeakers.js";
 import {
   meetingSourceIntentionallyEmpty,
   prepareMeetingAudio,
@@ -1473,8 +1471,24 @@ export class MeetingProcessingWorker {
       );
     }
 
+    const callSegments = result.segments?.length
+      ? separateSpeakersByCall(result.segments, this.laterCallStarts(run))
+      : result.segments;
+
+    const labeled = callSegments?.every(
+      (segment): segment is typeof segment & { speaker: string } => segment.speaker !== undefined
+    )
+      ? callSegments
+      : null;
+
     const transcript = validateTranscript(
-      result,
+      callSegments === result.segments
+        ? result
+        : {
+            ...result,
+            segments: callSegments,
+            text: labeled ? formatSpeakerTranscript(labeled) : result.text,
+          },
       recordingDuration,
       config.mode === "providers" && !!result.text.trim()
     );
@@ -1784,6 +1798,7 @@ export class MeetingProcessingWorker {
       manualNotes: snapshot.manualNotes,
       transcriptSegments: this.promptSegments(snapshot, transcript),
       transcriptSourceId: snapshot.sourceRunId,
+      speakerEvidence: false,
     });
 
     const summaryConfig = snapshot.promptModel;
@@ -2341,6 +2356,27 @@ export class MeetingProcessingWorker {
     return parsed.data;
   }
 
+  /** Joined-timeline starts of the later calls (Start/Stop groups) in this run. */
+  private laterCallStarts(run: MeetingProcessingRunDto): number[] {
+    const parts = run.sourceRecordingIds
+      .filter((id) => !run.omittedRecordingIds.includes(id))
+      .map((id) => this.deps.database.getMeetingRecording(id))
+      .filter((part): part is MeetingRecordingDto => part !== null && part !== undefined);
+
+    if (parts.length < 2) return [];
+
+    const { partOffsets } = composeMeetingAudioParts(parts, (id) =>
+      this.deps.database.listMeetingRecordingEpochs(id)
+    );
+
+    return laterCallStarts(
+      partOffsets.map((offset) => ({
+        groupId: parts.find((part) => part.id === offset.recordingId)?.groupId ?? null,
+        startSeconds: offset.startFrame / 24_000,
+      }))
+    );
+  }
+
   private sourceTimeline(
     run: MeetingProcessingRunDto,
     recording: MeetingRecordingDto,
@@ -2535,6 +2571,7 @@ export class MeetingProcessingWorker {
         summary: context.markdown,
         transcriptSegments: this.promptSegments(context.snapshot, context.transcript),
         transcriptSourceId: context.snapshot.sourceRunId,
+        speakerEvidence: false,
       });
 
       const conversation = await this.createActionConversation(
@@ -2600,6 +2637,7 @@ export class MeetingProcessingWorker {
         summary: context.markdown,
         transcriptSegments: this.promptSegments(context.snapshot, context.transcript),
         transcriptSourceId: context.snapshot.sourceRunId,
+        speakerEvidence: false,
       });
 
       const conversation = await this.createActionConversation(context, prompt, signal);
@@ -2904,6 +2942,32 @@ export class MeetingProcessingWorker {
         taskStatus: "provider-error",
         taskErrorCode: "meeting-summary-task-interrupted",
       });
+    }
+  }
+
+  /**
+   * A Summary edit outside the results panel (Note editor, bb agent) changes
+   * only the Note projection, but the panel shows the run artifact. The run
+   * whose Summary the Note projected gets the same text. A projection that
+   * already differs from every run Summary has no owner and stays Note-only.
+   */
+  applyNoteSummaryEdit(noteId: number, previous: string, next: string): void {
+    if (previous === next || !previous.trim()) return;
+
+    for (const recording of this.deps.database.listMeetingRecordingsForNote(noteId)) {
+      const run = recording.currentRunId
+        ? this.deps.database.getMeetingProcessingRun(recording.currentRunId)
+        : null;
+
+      if (!run?.hasSummary) continue;
+
+      const parsed = meetingSummaryArtifactSchema.safeParse(
+        this.deps.storage.readRunArtifact(run.id, "summary")
+      );
+
+      if (!parsed.success || parsed.data.text !== previous) continue;
+      this.deps.storage.writeRunArtifact(run.id, "summary", { ...parsed.data, text: next });
+      this.notify(run);
     }
   }
 

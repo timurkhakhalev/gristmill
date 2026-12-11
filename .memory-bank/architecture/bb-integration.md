@@ -34,10 +34,18 @@ Transcription and recording stay on their existing routes.
 - BB can move its server to a different machine. Then this Mac is only a connected host. The BB data directory (`BB_DATA_DIR`, default `~/.bb`) keeps the remote `serverUrl` and the machine credential (`serverHeaders`) in `config.json`.
 - BB gives a credential proxy only to its own threads. The proxy port is random and BB does not publish it. Thus Gristmill resolves the connection before each CLI call:
   1. A `BB_SERVER_URL` in the app environment (a BB thread or a development shell) has priority. Gristmill does not change it.
-  2. If `config.json` has `serverHeaders`, Gristmill starts its own loopback proxy. The proxy adds the headers to HTTP and WebSocket requests and sends them to `serverUrl`.
-  3. If `config.json` has only `serverUrl`, the CLI gets this URL directly.
-  4. If there is no `config.json`, the CLI uses the local BB server.
-- Gristmill reads `config.json` again for each call. When the server URL or the headers change, Gristmill replaces the proxy. Thus a later server move does not need an app restart.
+  2. Gristmill selects a route to the server. See the route rules below.
+  3. If the route has headers, Gristmill starts its own loopback proxy. The proxy adds the headers to HTTP and WebSocket requests and sends them to the route URL.
+  4. If the route has no headers, the CLI gets the route URL directly.
+  5. If there is no `config.json`, the CLI uses the local BB server.
+- `serverUrl` in `config.json` is only the anchor route. The BB host daemon also learns other routes to the same server, for example a direct Tailscale URL. It keeps them in `server-routes.json` in the BB data directory, with the `serverId` of the server. Gristmill uses this file in the same way as the host daemon:
+  - It uses the file only when its `anchorUrl` is the `serverUrl` of `config.json`. Then the candidates are the learned routes in file order, and the anchor last.
+  - It sends `GET /health` to all candidates at the same time, with the headers of each route and a 2-second timeout. A route is usable only if it answers `ok: true` with the same `serverId`.
+  - It selects the first usable candidate in file order. It keeps this selection for 60 seconds.
+  - If no candidate answers, it uses the anchor. Thus the CLI reports the real connection error.
+- Reason: a user can turn off the anchor route (bb connect) and use a direct route. Without the learned routes, each Gristmill BB call then fails with `server_moved` or `503`.
+- `server-routes.json` is an internal BB file, not a public contract. If its format changes, the parse fails and Gristmill uses only the anchor.
+- Gristmill reads `config.json` and `server-routes.json` again for each call. When the route URL or the headers change, Gristmill replaces the proxy. Thus a later server move does not need an app restart.
 - The proxy listens only on `127.0.0.1`. It rejects requests that have an `Origin` or `Sec-Fetch-Site` header, or a `Host` that is not loopback. Thus a browser page cannot use the credential. The proxy sends a request only when its target is a path (`/…`) on the configured server. It rejects an absolute, scheme-relative or other target that can change the destination host. The proxy does not log the headers.
 - A moved server reports its own loopback URL in `bb settings show`. This URL is not reachable from this Mac. Thus logos use the same server URL as the CLI.
 - The test runner sets an empty `BB_DATA_DIR` and removes `BB_SERVER_URL`. Tests do not reach the BB server or the credential of the developer.

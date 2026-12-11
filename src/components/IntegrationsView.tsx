@@ -7,6 +7,7 @@ import { Chip } from "@heroui/react";
 import { SettingsPanel, SettingsPanelRow, SettingsRow } from "./ui/SettingsSection";
 import { Toggle } from "./ui/toggle";
 import { AlertDialog, ConfirmDialog } from "./ui/dialog";
+import { useToast } from "./ui/useToast";
 import { useSettingsStore } from "../stores/settingsStore";
 import { runInBackground } from "../stores/noteStore";
 import CalendarSyncWarning from "./CalendarSyncWarning";
@@ -174,6 +175,7 @@ function CalendarAccountRows({
 
 export default function IntegrationsView() {
   const { t } = useTranslation();
+  const { toast } = useToast();
   const sync = useCalendarSyncStatus();
 
   const {
@@ -189,7 +191,7 @@ export default function IntegrationsView() {
     setAppleCalendarConnected,
   } = useSettingsStore();
 
-  const [retryingProvider, setRetryingProvider] = useState<"google" | "microsoft" | null>(null);
+  const [retrying, setRetrying] = useState({ google: false, microsoft: false });
   const [isConnecting, setIsConnecting] = useState(false);
   const [disconnectingEmail, setDisconnectingEmail] = useState<string | null>(null);
   const [confirmDisconnectEmail, setConfirmDisconnectEmail] = useState<string | null>(null);
@@ -256,15 +258,28 @@ export default function IntegrationsView() {
   }, [setMcalAccounts]);
 
   const retrySync = async (provider: "google" | "microsoft") => {
-    setRetryingProvider(provider);
+    setRetrying((current) => ({ ...current, [provider]: true }));
+
+    const title = t("integrations.sync.retryFailed", {
+      provider: t(`integrations.${provider}Calendar.title`),
+    });
 
     try {
-      if (provider === "google") await window.electronAPI.gcalSyncEvents();
-      else await window.electronAPI.mcalSyncEvents();
+      const result = await (provider === "google"
+        ? window.electronAPI.gcalSyncEvents()
+        : window.electronAPI.mcalSyncEvents());
+
+      if (!result.success || result.partial) {
+        toast({
+          title,
+          description: result.success ? undefined : result.error,
+          variant: "destructive",
+        });
+      }
     } catch {
-      // Keep the sync warning visible when the bridge is unavailable.
+      toast({ title, variant: "destructive" });
     } finally {
-      setRetryingProvider(null);
+      setRetrying((current) => ({ ...current, [provider]: false }));
     }
   };
 
@@ -427,7 +442,8 @@ export default function IntegrationsView() {
                 provider="google"
                 sync={sync.google}
                 action={sync.google.requiresReconnect ? "reconnect" : "retry"}
-                disabled={isConnecting || retryingProvider === "google"}
+                disabled={isConnecting}
+                retrying={retrying.google}
                 onAction={() =>
                   void (sync.google.requiresReconnect ? startOAuth() : retrySync("google"))
                 }
@@ -477,7 +493,8 @@ export default function IntegrationsView() {
                 provider="microsoft"
                 sync={sync.microsoft}
                 action={sync.microsoft.requiresReconnect ? "reconnect" : "retry"}
-                disabled={isMsConnecting || retryingProvider === "microsoft"}
+                disabled={isMsConnecting}
+                retrying={retrying.microsoft}
                 onAction={() =>
                   void (sync.microsoft.requiresReconnect
                     ? startMicrosoftOAuth()

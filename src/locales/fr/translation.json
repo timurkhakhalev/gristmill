@@ -2083,6 +2083,7 @@
       "failed": "Le calendrier n’a pas pu être actualisé. Les événements enregistrés peuvent être obsolètes. Gristmill réessaiera automatiquement.",
       "reconnect": "Reconnecter",
       "retry": "Relancer la synchronisation",
+      "retryFailed": "Impossible de terminer la synchronisation de {{provider}}",
       "openSettings": "Réglages du calendrier"
     }
   },

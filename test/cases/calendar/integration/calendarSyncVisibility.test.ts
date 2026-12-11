@@ -2,11 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { createRoot } from "react-dom/client";
-import type { CalendarSyncStatus } from "../../../../src/contracts/calendar.ts";
+import type { CalendarCommandResult, CalendarSyncStatus } from "../../../../src/contracts/calendar.ts";
+import type { ToastProps } from "../../../../src/components/ui/useToast.ts";
+import { deferred } from "../../../helpers/harness/deferred.ts";
 import { createRendererServer, installBrowserGlobals, installHookDom } from "../../../lib/rendererTestHarness.ts";
 
 test("failed calendar sync replaces Connected and warns on Home until successful recovery", async (t) => {
-  const buttons: Record<string, { onClick: () => void }> = {};
+  const buttons: Record<string, { onClick: () => void; disabled?: boolean }> = {};
+  const toasts: ToastProps[] = [];
   const globals = globalThis as typeof globalThis & {
     __calendarConnectionButtons?: typeof buttons;
     __calendarConnectionStore?: Record<string, unknown>;
@@ -26,6 +29,7 @@ test("failed calendar sync replaces Connected and warns on Home until successful
   });
   let connected = true;
   let sync: CalendarSyncStatus = { state: "pending", requiresReconnect: false };
+  let retry = deferred<CalendarCommandResult>();
   const listeners = new Set<() => void>();
   const calls: string[] = [];
   const subscribe = (callback: () => void) => {
@@ -50,11 +54,9 @@ test("failed calendar sync replaces Connected and warns on Home until successful
       emitSync();
       return { success: true, email: "test@example.com" };
     },
-    gcalSyncEvents: async () => {
+    gcalSyncEvents: () => {
       calls.push("retry");
-      sync = { state: "synced", requiresReconnect: false };
-      emitSync();
-      return { success: true };
+      return retry.promise;
     },
   } } });
   const vite = await createRendererServer(t, {
@@ -88,6 +90,7 @@ test("failed calendar sync replaces Connected and warns on Home until successful
   });
 
   const { default: IntegrationsView } = await vite.ssrLoadModule("/components/IntegrationsView.tsx");
+  const { ToastContext } = await vite.ssrLoadModule("/components/ui/useToast.ts");
   const { default: ComingUp } = await vite.ssrLoadModule("/components/home/ComingUp.tsx");
   const { useUpcomingEvents } = await vite.ssrLoadModule("/hooks/useUpcomingEvents.ts");
   let settingsOpened = 0;
@@ -98,7 +101,9 @@ test("failed calendar sync replaces Connected and warns on Home until successful
   const container = installHookDom(t);
   const root = createRoot(container as unknown as Element);
   t.after(async () => { await React.act(async () => root.unmount()); });
-  await React.act(async () => root.render(React.createElement(React.Fragment, null,
+  await React.act(async () => root.render(React.createElement(ToastContext.Provider, {
+    value: { toast: (toast: ToastProps) => { toasts.push(toast); return "calendar-retry"; } },
+  },
     React.createElement(IntegrationsView), React.createElement(HomeCalendar))));
   assert.match(container.textContent, /integrations.sync.checking/);
   const hasSpinner = (node: typeof container): boolean =>
@@ -128,6 +133,27 @@ test("failed calendar sync replaces Connected and warns on Home until successful
   assert.doesNotMatch(container.textContent, /integrations.googleCalendar.connected/);
   await React.act(async () => buttons["integrations.sync.retry"].onClick());
   assert.deepEqual(calls, ["reconnect", "retry"]);
+  assert.match(container.textContent, /integrations.sync.checking/);
+  assert.ok(buttons["integrations.sync.checking"].disabled);
+  assert.ok(hasSpinner(container), "manual retry displays an animated loader");
+
+  await React.act(async () => retry.resolve({ success: false, error: "Network timed out" }));
+  assert.match(container.textContent, /integrations.sync.outOfSyncTitle/);
+  assert.match(container.textContent, /integrations.sync.retry/);
+  assert.equal(buttons["integrations.sync.retry"].disabled, false);
+  assert.deepEqual(toasts, [{
+    title: "integrations.sync.retryFailed", description: "Network timed out", variant: "destructive",
+  }]);
+
+  retry = deferred<CalendarCommandResult>();
+  await React.act(async () => buttons["integrations.sync.retry"].onClick());
+  await React.act(async () => {
+    sync = { state: "synced", requiresReconnect: false };
+    emitSync();
+    retry.resolve({ success: true });
+  });
+  assert.deepEqual(calls, ["reconnect", "retry", "retry"]);
+  assert.equal(toasts.length, 1, "a successful retry needs no error notification");
   assert.doesNotMatch(container.textContent, /integrations.sync.outOfSyncTitle/);
   connected = false;
   sync = { state: "pending", requiresReconnect: false };

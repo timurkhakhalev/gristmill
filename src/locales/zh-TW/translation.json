@@ -2042,6 +2042,7 @@
       "failed": "無法更新行事曆。已儲存的行程可能已過時。Gristmill 將自動重試。",
       "reconnect": "重新連線",
       "retry": "重試同步",
+      "retryFailed": "未能完成 {{provider}} 的同步",
       "openSettings": "行事曆設定"
     }
   },

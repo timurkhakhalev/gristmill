@@ -62,6 +62,23 @@ export function shouldDismissMeetingNotificationSwipe(
   return dismissible && Math.abs(horizontalDistance) >= MEETING_NOTIFICATION_SWIPE_DISTANCE_PX;
 }
 
+/**
+ * A two-finger trackpad swipe reaches the window as horizontal wheel events.
+ * Returns the new card offset, in the direction of the fingers, or null when the
+ * event does not start or continue a horizontal swipe.
+ */
+export function nextMeetingNotificationWheelOffset(
+  offset: number | null,
+  deltaX: number,
+  deltaY: number
+): number | null {
+  // A vertical scroll never starts a swipe; an active swipe takes all deltas.
+  if (offset === null && Math.abs(deltaX) <= Math.abs(deltaY)) return null;
+
+  // Chromium reports the content scroll delta; the fingers move the other way.
+  return (offset ?? 0) - deltaX;
+}
+
 export function getMeetingNotificationPresentation(
   data: MeetingNotificationData | null,
   secondsRemaining: number

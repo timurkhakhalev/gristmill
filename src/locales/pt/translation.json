@@ -2042,6 +2042,7 @@
       "failed": "Não foi possível atualizar o calendário. Os eventos guardados podem estar desatualizados. O Gristmill tentará novamente automaticamente.",
       "reconnect": "Reconectar",
       "retry": "Tentar sincronizar novamente",
+      "retryFailed": "Não foi possível concluir a sincronização de {{provider}}",
       "openSettings": "Definições do calendário"
     }
   },

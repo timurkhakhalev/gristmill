@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
   type ReactElement,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,6 +18,7 @@ import { MeetingNotificationCard } from "./MeetingNotificationCard";
 import {
   getMeetingNotificationPresentation,
   initializeMeetingNotificationOverlay,
+  nextMeetingNotificationWheelOffset,
   shouldDismissMeetingNotificationSwipe,
   shouldRestoreAutoEndCard,
   subscribeMeetingAutoEndCountdown,
@@ -32,6 +34,9 @@ const SWIPE_FADE_DISTANCE_PX = 240;
 
 const SWIPE_MIN_OPACITY = 0.4;
 
+// A trackpad swipe has no end event; it ends when the wheel events, including momentum, stop.
+const WHEEL_SWIPE_END_MS = 150;
+
 export default function MeetingNotificationOverlay(): ReactElement {
   const { t } = useTranslation();
   const [data, setData] = useState<MeetingNotificationData | null>(null);
@@ -43,6 +48,12 @@ export default function MeetingNotificationOverlay(): ReactElement {
   // Which edge the card leaves through: +1 right (also the enter side), -1 left.
   const [exitDirection, setExitDirection] = useState<1 | -1>(1);
   const pointerSwipeRef = useRef<PointerSwipe | null>(null);
+
+  const wheelSwipeRef = useRef<{ offset: number; timer: ReturnType<typeof setTimeout> } | null>(
+    null
+  );
+
+  useEffect(() => () => clearTimeout(wheelSwipeRef.current?.timer), []);
 
   useEffect(() => {
     return initializeMeetingNotificationOverlay({
@@ -207,6 +218,46 @@ export default function MeetingNotificationOverlay(): ReactElement {
     [isHovered]
   );
 
+  const finishSwipe = useCallback(
+    (distance: number): void => {
+      setDragX(null);
+
+      // The card may have been replaced mid-drag, so the dismissibility of the
+      // card being released is what decides, not the one the swipe started on.
+      if (shouldDismissMeetingNotificationSwipe(presentation.dismissible, distance)) {
+        setExitDirection(distance < 0 ? -1 : 1);
+        dismiss();
+      }
+    },
+    [dismiss, presentation.dismissible]
+  );
+
+  const handleWheel = useCallback(
+    (event: ReactWheelEvent<HTMLDivElement>): void => {
+      const swipe = wheelSwipeRef.current;
+
+      if (!presentation.dismissible || !isVisible || pointerSwipeRef.current) return;
+
+      const offset = nextMeetingNotificationWheelOffset(
+        swipe?.offset ?? null,
+        event.deltaX,
+        event.deltaY
+      );
+
+      if (offset === null) return;
+      clearTimeout(swipe?.timer);
+      setDragX(offset);
+      wheelSwipeRef.current = {
+        offset,
+        timer: setTimeout(() => {
+          wheelSwipeRef.current = null;
+          finishSwipe(offset);
+        }, WHEEL_SWIPE_END_MS),
+      };
+    },
+    [finishSwipe, isVisible, presentation.dismissible]
+  );
+
   // presentation.titleKey is a literal union of existing i18n keys; t() takes
   // a plain string, so the cast only widens the key for the i18n call.
   // SAFETY: titleKey is one of the meetingNotification i18n keys declared in
@@ -253,6 +304,7 @@ export default function MeetingNotificationOverlay(): ReactElement {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onWheel={handleWheel}
     >
       <div
         className={[

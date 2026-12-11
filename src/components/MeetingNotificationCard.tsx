@@ -42,7 +42,8 @@ function GristmillMark({ size = 20 }: { size?: number }) {
  * Presentational only — the live always-on-top overlay
  * (`MeetingNotificationOverlay`) layers slide animation, IPC and hover on top
  * via `className` and the handler props. A swipe handle, what's happening, the
- * one action, and a close button on the card's corner.
+ * one action, and a close button on the card's leading top corner, as in
+ * macOS notifications.
  */
 export function MeetingNotificationCard({
   title,
@@ -108,7 +109,7 @@ export function MeetingNotificationCard({
           type="button"
           onClick={onDismiss}
           aria-label={t("common.close")}
-          className="absolute -end-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-overlay text-muted-foreground opacity-0 shadow-sm outline-none transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-focus group-hover:opacity-100"
+          className="absolute -start-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-overlay text-muted-foreground opacity-0 shadow-sm outline-none transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-focus group-hover:opacity-100"
         >
           <X size={10} />
         </button>
